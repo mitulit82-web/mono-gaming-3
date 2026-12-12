@@ -1,0 +1,1664 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl" class="dark"><head><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const SCROLL_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
+  ]);
+  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  // An element absorbs the key only if it both overflows on the axis being
+  // scrolled and is configured to scroll on that axis. The cheap dimension
+  // test runs first because getComputedStyle forces a style recalc, and this
+  // runs on every keypress. Each axis is read from its own longhand: the
+  // 'overflow' shorthand serializes as two values when the axes differ, which
+  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
+  function canScroll(node, horizontal) {
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth
+                                 : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    const style = window.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  // Walks up from the event target so nested scrollers keep their behavior.
+  // <body> is included because pages that pin the root height make it the
+  // scroll container.
+  function hasScrollableAncestor(target, horizontal) {
+    let node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    if (event.defaultPrevented) return;
+    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
+    // reserved for shortcuts, so none of them are scroll intent.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+    const target = event.target;
+    if (isTextEntryTarget(target)) return;
+
+    // Anything that can still absorb the scroll gets to keep it.
+    const horizontal = HORIZONTAL_KEYS.has(event.key);
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(target, horizontal)) return;
+
+    event.preventDefault();
+  }, {capture: true, passive: false});
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.5-flash-lite","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview","gemini-3.8-flash"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mono Gaming — עמוד תמיכה, תרומות ואתגרי קהילה</title>
+    
+    <!-- טעינת Tailwind CSS לעיצוב מודרני ורספונסיבי -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- טעינת גופנים בעברית ובאנגלית: Rubik, Heebo ו-Inter -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
+    <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700;800;900&amp;family=Inter:wght@600;700;800;900&amp;family=Rubik:wght@500;700;800;900&amp;display=swap" rel="stylesheet">
+
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Heebo', 'Rubik', 'sans-serif'],
+                        display: ['Rubik', 'Heebo', 'sans-serif'],
+                        monoDisplay: ['Inter', 'sans-serif']
+                    },
+                    colors: {
+                        cosmic: {
+                            950: '#070915',
+                            900: '#0b0e1f',
+                            800: '#131733',
+                            700: '#1a1136'
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+
+    <style>
+        /* רקע קוסמי עמוק התואם לגווני לוגו הקפיברה הניאוני */
+        body {
+            background-color: #0b0e1f;
+            background-image: 
+                radial-gradient(circle at 15% 15%, rgba(56, 189, 248, 0.14) 0%, transparent 40%),
+                radial-gradient(circle at 85% 20%, rgba(168, 85, 247, 0.18) 0%, transparent 45%),
+                radial-gradient(circle at 50% 85%, rgba(236, 72, 153, 0.12) 0%, transparent 45%),
+                linear-gradient(160deg, #0b0e1f 0%, #11152e 48%, #1a1136 100%);
+            min-height: 100vh;
+            color: #f8fafc;
+            overflow-x: hidden;
+        }
+
+        /* כרטיסי זכוכית כהים עם עומק והצללה */
+        .glass-card {
+            background: rgba(15, 20, 42, 0.76);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid rgba(148, 163, 184, 0.15);
+            box-shadow: 0 20px 50px -15px rgba(3, 6, 20, 0.75);
+        }
+
+        /* הילת ניאון רכה למסגרת הלוגו */
+        .neon-logo-halo {
+            box-shadow: 
+                0 0 28px rgba(56, 189, 248, 0.35),
+                0 0 55px rgba(168, 85, 247, 0.28),
+                0 0 80px rgba(245, 158, 11, 0.15);
+        }
+
+        /* אנימציית פסים עדינה למד ההתקדמות */
+        @keyframes shimmerSlide {
+            0% { background-position: 200% 0; }
+            100% { background-position: -200% 0; }
+        }
+
+        .progress-neon-fill {
+            background: linear-gradient(90deg, #38bdf8, #a855f7, #ec4899, #f59e0b, #38bdf8);
+            background-size: 200% 100%;
+            animation: shimmerSlide 5s linear infinite;
+        }
+
+        /* אנימציית כניסה חלקה לפריטים חדשים */
+        @keyframes popCard {
+            0% { opacity: 0; transform: translateY(12px) scale(0.98); }
+            100% { opacity: 1; transform: translateY(0) scale(1); }
+        }
+
+        .animate-pop-card {
+            animation: popCard 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+        }
+
+        /* עיצוב פס גלילה */
+        ::-webkit-scrollbar {
+            width: 8px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #0b0e1f;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #2e2659;
+            border-radius: 9999px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: #a855f7;
+        }
+    </style>
+<style>*, ::before, ::after{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/* ! tailwindcss v3.4.17 | MIT License | https://tailwindcss.com */*,::after,::before{box-sizing:border-box;border-width:0;border-style:solid;border-color:#e5e7eb}::after,::before{--tw-content:''}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;tab-size:4;font-family:Heebo, Rubik, sans-serif;font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0;padding:0}legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.pointer-events-none{pointer-events:none}.fixed{position:fixed}.absolute{position:absolute}.relative{position:relative}.-inset-1\.5{inset:-0.375rem}.inset-0{inset:0px}.-bottom-2\.5{bottom:-0.625rem}.-bottom-28{bottom:-7rem}.-left-28{left:-7rem}.-right-28{right:-7rem}.-top-28{top:-7rem}.left-1\/2{left:50%}.bottom-5{bottom:1.25rem}.left-3\.5{left:0.875rem}.left-4{left:1rem}.right-5{right:1.25rem}.top-1\/2{top:50%}.top-4{top:1rem}.z-50{z-index:50}.mx-auto{margin-left:auto;margin-right:auto}.mb-2{margin-bottom:0.5rem}.mb-3{margin-bottom:0.75rem}.mb-5{margin-bottom:1.25rem}.mb-7{margin-bottom:1.75rem}.mb-1{margin-bottom:0.25rem}.mb-2\.5{margin-bottom:0.625rem}.mb-4{margin-bottom:1rem}.mb-6{margin-bottom:1.5rem}.mr-2{margin-right:0.5rem}.mt-0\.5{margin-top:0.125rem}.mt-1{margin-top:0.25rem}.mt-10{margin-top:2.5rem}.mt-2\.5{margin-top:0.625rem}.mt-3{margin-top:0.75rem}.block{display:block}.flex{display:flex}.inline-flex{display:inline-flex}.grid{display:grid}.hidden{display:none}.h-2{height:0.5rem}.h-32{height:8rem}.h-6{height:1.5rem}.h-72{height:18rem}.h-full{height:100%}.h-11{height:2.75rem}.h-14{height:3.5rem}.h-4{height:1rem}.h-5{height:1.25rem}.h-8{height:2rem}.max-h-\[440px\]{max-height:440px}.w-2{width:0.5rem}.w-32{width:8rem}.w-6{width:1.5rem}.w-72{width:18rem}.w-full{width:100%}.w-11{width:2.75rem}.w-14{width:3.5rem}.w-4{width:1rem}.w-5{width:1.25rem}.w-8{width:2rem}.max-w-5xl{max-width:64rem}.max-w-xl{max-width:36rem}.max-w-md{max-width:28rem}.max-w-sm{max-width:24rem}.flex-1{flex:1 1 0%}.shrink-0{flex-shrink:0}.-translate-x-1\/2{--tw-translate-x:-50%;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.-translate-y-1\/2{--tw-translate-y:-50%;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}@keyframes ping{75%, 100%{transform:scale(2);opacity:0}}.animate-ping{animation:ping 1s cubic-bezier(0, 0, 0.2, 1) infinite}.cursor-pointer{cursor:pointer}.select-none{-webkit-user-select:none;user-select:none}.resize-none{resize:none}.grid-cols-1{grid-template-columns:repeat(1, minmax(0, 1fr))}.grid-cols-3{grid-template-columns:repeat(3, minmax(0, 1fr))}.grid-cols-4{grid-template-columns:repeat(4, minmax(0, 1fr))}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.items-start{align-items:flex-start}.items-center{align-items:center}.items-baseline{align-items:baseline}.justify-center{justify-content:center}.justify-between{justify-content:space-between}.gap-1\.5{gap:0.375rem}.gap-2{gap:0.5rem}.gap-3{gap:0.75rem}.gap-6{gap:1.5rem}.gap-7{gap:1.75rem}.gap-1{gap:0.25rem}.gap-2\.5{gap:0.625rem}.gap-4{gap:1rem}.space-y-2 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.5rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.5rem * var(--tw-space-y-reverse))}.space-y-3\.5 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.875rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.875rem * var(--tw-space-y-reverse))}.self-start{align-self:flex-start}.overflow-hidden{overflow:hidden}.overflow-y-auto{overflow-y:auto}.whitespace-nowrap{white-space:nowrap}.rounded{border-radius:0.25rem}.rounded-2xl{border-radius:1rem}.rounded-3xl{border-radius:1.5rem}.rounded-full{border-radius:9999px}.rounded-lg{border-radius:0.5rem}.rounded-xl{border-radius:0.75rem}.rounded-md{border-radius:0.375rem}.border{border-width:1px}.border-2{border-width:2px}.border-t{border-top-width:1px}.border-cyan-400\/45{border-color:rgb(34 211 238 / 0.45)}.border-cyan-500\/25{border-color:rgb(6 182 212 / 0.25)}.border-purple-400\/30{border-color:rgb(192 132 252 / 0.3)}.border-purple-400\/35{border-color:rgb(192 132 252 / 0.35)}.border-amber-400\/35{border-color:rgb(251 191 36 / 0.35)}.border-cyan-400{--tw-border-opacity:1;border-color:rgb(34 211 238 / var(--tw-border-opacity, 1))}.border-cyan-400\/35{border-color:rgb(34 211 238 / 0.35)}.border-cyan-400\/40{border-color:rgb(34 211 238 / 0.4)}.border-cyan-500\/20{border-color:rgb(6 182 212 / 0.2)}.border-emerald-400\/30{border-color:rgb(52 211 153 / 0.3)}.border-purple-400\/40{border-color:rgb(192 132 252 / 0.4)}.border-purple-500\/20{border-color:rgb(168 85 247 / 0.2)}.border-purple-500\/25{border-color:rgb(168 85 247 / 0.25)}.border-slate-600{--tw-border-opacity:1;border-color:rgb(71 85 105 / var(--tw-border-opacity, 1))}.border-slate-700{--tw-border-opacity:1;border-color:rgb(51 65 85 / var(--tw-border-opacity, 1))}.border-slate-700\/70{border-color:rgb(51 65 85 / 0.7)}.border-slate-700\/80{border-color:rgb(51 65 85 / 0.8)}.border-slate-700\/90{border-color:rgb(51 65 85 / 0.9)}.border-slate-800{--tw-border-opacity:1;border-color:rgb(30 41 59 / var(--tw-border-opacity, 1))}.border-slate-800\/80{border-color:rgb(30 41 59 / 0.8)}.border-slate-800\/90{border-color:rgb(30 41 59 / 0.9)}.bg-\[\#090c1c\]{--tw-bg-opacity:1;background-color:rgb(9 12 28 / var(--tw-bg-opacity, 1))}.bg-\[\#0e1229\]{--tw-bg-opacity:1;background-color:rgb(14 18 41 / var(--tw-bg-opacity, 1))}.bg-cyan-400\/20{background-color:rgb(34 211 238 / 0.2)}.bg-cyan-500\/15{background-color:rgb(6 182 212 / 0.15)}.bg-emerald-400{--tw-bg-opacity:1;background-color:rgb(52 211 153 / var(--tw-bg-opacity, 1))}.bg-purple-500\/15{background-color:rgb(168 85 247 / 0.15)}.bg-purple-600\/20{background-color:rgb(147 51 234 / 0.2)}.bg-slate-800{--tw-bg-opacity:1;background-color:rgb(30 41 59 / var(--tw-bg-opacity, 1))}.bg-slate-900\/80{background-color:rgb(15 23 42 / 0.8)}.bg-\[\#090c1c\]\/85{background-color:rgb(9 12 28 / 0.85)}.bg-\[\#090c1c\]\/90{background-color:rgb(9 12 28 / 0.9)}.bg-black\/75{background-color:rgb(0 0 0 / 0.75)}.bg-emerald-500\/15{background-color:rgb(16 185 129 / 0.15)}.bg-indigo-400\/20{background-color:rgb(129 140 248 / 0.2)}.bg-purple-500\/25{background-color:rgb(168 85 247 / 0.25)}.bg-sky-400\/20{background-color:rgb(56 189 248 / 0.2)}.bg-slate-800\/90{background-color:rgb(30 41 59 / 0.9)}.bg-slate-900\/90{background-color:rgb(15 23 42 / 0.9)}.bg-slate-900\/95{background-color:rgb(15 23 42 / 0.95)}.bg-amber-400\/20{background-color:rgb(251 191 36 / 0.2)}.bg-amber-500\/20{background-color:rgb(245 158 11 / 0.2)}.bg-cyan-500\/20{background-color:rgb(6 182 212 / 0.2)}.bg-purple-500\/20{background-color:rgb(168 85 247 / 0.2)}.bg-gradient-to-l{background-image:linear-gradient(to left, var(--tw-gradient-stops))}.bg-gradient-to-tr{background-image:linear-gradient(to top right, var(--tw-gradient-stops))}.bg-gradient-to-br{background-image:linear-gradient(to bottom right, var(--tw-gradient-stops))}.from-cyan-400{--tw-gradient-from:#22d3ee var(--tw-gradient-from-position);--tw-gradient-to:rgb(34 211 238 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.from-cyan-500{--tw-gradient-from:#06b6d4 var(--tw-gradient-from-position);--tw-gradient-to:rgb(6 182 212 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.from-amber-400\/20{--tw-gradient-from:rgb(251 191 36 / 0.2) var(--tw-gradient-from-position);--tw-gradient-to:rgb(251 191 36 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.from-cyan-300{--tw-gradient-from:#67e8f9 var(--tw-gradient-from-position);--tw-gradient-to:rgb(103 232 249 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.from-cyan-400\/20{--tw-gradient-from:rgb(34 211 238 / 0.2) var(--tw-gradient-from-position);--tw-gradient-to:rgb(34 211 238 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.from-cyan-500\/25{--tw-gradient-from:rgb(6 182 212 / 0.25) var(--tw-gradient-from-position);--tw-gradient-to:rgb(6 182 212 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.from-purple-600{--tw-gradient-from:#9333ea var(--tw-gradient-from-position);--tw-gradient-to:rgb(147 51 234 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.from-red-600{--tw-gradient-from:#dc2626 var(--tw-gradient-from-position);--tw-gradient-to:rgb(220 38 38 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.via-purple-400{--tw-gradient-to:rgb(192 132 252 / 0)  var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), #c084fc var(--tw-gradient-via-position), var(--tw-gradient-to)}.via-purple-500{--tw-gradient-to:rgb(168 85 247 / 0)  var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), #a855f7 var(--tw-gradient-via-position), var(--tw-gradient-to)}.via-purple-600{--tw-gradient-to:rgb(147 51 234 / 0)  var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), #9333ea var(--tw-gradient-via-position), var(--tw-gradient-to)}.to-amber-300{--tw-gradient-to:#fcd34d var(--tw-gradient-to-position)}.to-amber-400{--tw-gradient-to:#fbbf24 var(--tw-gradient-to-position)}.to-pink-500{--tw-gradient-to:#ec4899 var(--tw-gradient-to-position)}.to-cyan-500{--tw-gradient-to:#06b6d4 var(--tw-gradient-to-position)}.to-pink-500\/20{--tw-gradient-to:rgb(236 72 153 / 0.2) var(--tw-gradient-to-position)}.to-purple-300{--tw-gradient-to:#d8b4fe var(--tw-gradient-to-position)}.to-purple-500\/20{--tw-gradient-to:rgb(168 85 247 / 0.2) var(--tw-gradient-to-position)}.to-purple-500\/25{--tw-gradient-to:rgb(168 85 247 / 0.25) var(--tw-gradient-to-position)}.to-purple-600{--tw-gradient-to:#9333ea var(--tw-gradient-to-position)}.to-rose-600{--tw-gradient-to:#e11d48 var(--tw-gradient-to-position)}.bg-clip-text{-webkit-background-clip:text;background-clip:text}.fill-current{fill:currentColor}.object-cover{object-fit:cover}.object-center{object-position:center}.p-1{padding:0.25rem}.p-6{padding:1.5rem}.p-4{padding:1rem}.px-1\.5{padding-left:0.375rem;padding-right:0.375rem}.px-3{padding-left:0.75rem;padding-right:0.75rem}.px-3\.5{padding-left:0.875rem;padding-right:0.875rem}.px-4{padding-left:1rem;padding-right:1rem}.py-0\.5{padding-top:0.125rem;padding-bottom:0.125rem}.py-1{padding-top:0.25rem;padding-bottom:0.25rem}.py-2{padding-top:0.5rem;padding-bottom:0.5rem}.py-3{padding-top:0.75rem;padding-bottom:0.75rem}.py-6{padding-top:1.5rem;padding-bottom:1.5rem}.px-1{padding-left:0.25rem;padding-right:0.25rem}.px-2{padding-left:0.5rem;padding-right:0.5rem}.px-2\.5{padding-left:0.625rem;padding-right:0.625rem}.px-5{padding-left:1.25rem;padding-right:1.25rem}.px-6{padding-left:1.5rem;padding-right:1.5rem}.py-1\.5{padding-top:0.375rem;padding-bottom:0.375rem}.py-2\.5{padding-top:0.625rem;padding-bottom:0.625rem}.py-3\.5{padding-top:0.875rem;padding-bottom:0.875rem}.pl-1{padding-left:0.25rem}.pl-10{padding-left:2.5rem}.pt-6{padding-top:1.5rem}.text-left{text-align:left}.text-center{text-align:center}.text-right{text-align:right}.font-display{font-family:Rubik, Heebo, sans-serif}.font-mono{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace}.font-monoDisplay{font-family:Inter, sans-serif}.text-3xl{font-size:1.875rem;line-height:2.25rem}.text-\[11px\]{font-size:11px}.text-sm{font-size:0.875rem;line-height:1.25rem}.text-xs{font-size:0.75rem;line-height:1rem}.text-2xl{font-size:1.5rem;line-height:2rem}.text-base{font-size:1rem;line-height:1.5rem}.text-xl{font-size:1.25rem;line-height:1.75rem}.font-black{font-weight:900}.font-bold{font-weight:700}.font-extrabold{font-weight:800}.font-semibold{font-weight:600}.uppercase{text-transform:uppercase}.leading-relaxed{line-height:1.625}.tracking-tight{letter-spacing:-0.025em}.tracking-wider{letter-spacing:0.05em}.text-amber-300{--tw-text-opacity:1;color:rgb(252 211 77 / var(--tw-text-opacity, 1))}.text-cyan-300{--tw-text-opacity:1;color:rgb(103 232 249 / var(--tw-text-opacity, 1))}.text-purple-200{--tw-text-opacity:1;color:rgb(233 213 255 / var(--tw-text-opacity, 1))}.text-purple-300{--tw-text-opacity:1;color:rgb(216 180 254 / var(--tw-text-opacity, 1))}.text-slate-300{--tw-text-opacity:1;color:rgb(203 213 225 / var(--tw-text-opacity, 1))}.text-transparent{color:transparent}.text-white{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.text-amber-400{--tw-text-opacity:1;color:rgb(251 191 36 / var(--tw-text-opacity, 1))}.text-cyan-200{--tw-text-opacity:1;color:rgb(165 243 252 / var(--tw-text-opacity, 1))}.text-emerald-300{--tw-text-opacity:1;color:rgb(110 231 183 / var(--tw-text-opacity, 1))}.text-indigo-300{--tw-text-opacity:1;color:rgb(165 180 252 / var(--tw-text-opacity, 1))}.text-pink-300{--tw-text-opacity:1;color:rgb(249 168 212 / var(--tw-text-opacity, 1))}.text-sky-300{--tw-text-opacity:1;color:rgb(125 211 252 / var(--tw-text-opacity, 1))}.text-slate-200{--tw-text-opacity:1;color:rgb(226 232 240 / var(--tw-text-opacity, 1))}.text-slate-400{--tw-text-opacity:1;color:rgb(148 163 184 / var(--tw-text-opacity, 1))}.text-slate-500{--tw-text-opacity:1;color:rgb(100 116 139 / var(--tw-text-opacity, 1))}.text-slate-600{--tw-text-opacity:1;color:rgb(71 85 105 / var(--tw-text-opacity, 1))}.text-amber-200{--tw-text-opacity:1;color:rgb(253 230 138 / var(--tw-text-opacity, 1))}.antialiased{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}.placeholder-slate-500::placeholder{--tw-placeholder-opacity:1;color:rgb(100 116 139 / var(--tw-placeholder-opacity, 1))}.opacity-85{opacity:0.85}.shadow-lg{--tw-shadow:0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 10px 15px -3px var(--tw-shadow-color), 0 4px 6px -4px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-md{--tw-shadow:0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 4px 6px -1px var(--tw-shadow-color), 0 2px 4px -2px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-2xl{--tw-shadow:0 25px 50px -12px rgb(0 0 0 / 0.25);--tw-shadow-colored:0 25px 50px -12px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-xl{--tw-shadow:0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 20px 25px -5px var(--tw-shadow-color), 0 8px 10px -6px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-purple-600\/25{--tw-shadow-color:rgb(147 51 234 / 0.25);--tw-shadow:var(--tw-shadow-colored)}.shadow-cyan-500\/15{--tw-shadow-color:rgb(6 182 212 / 0.15);--tw-shadow:var(--tw-shadow-colored)}.shadow-cyan-500\/20{--tw-shadow-color:rgb(6 182 212 / 0.2);--tw-shadow:var(--tw-shadow-colored)}.shadow-purple-600\/30{--tw-shadow-color:rgb(147 51 234 / 0.3);--tw-shadow:var(--tw-shadow-colored)}.shadow-red-600\/30{--tw-shadow-color:rgb(220 38 38 / 0.3);--tw-shadow:var(--tw-shadow-colored)}.outline-none{outline:2px solid transparent;outline-offset:2px}.blur-3xl{--tw-blur:blur(64px);filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.blur-md{--tw-blur:blur(12px);filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.backdrop-blur-md{--tw-backdrop-blur:blur(12px);-webkit-backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia);backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia)}.backdrop-blur-sm{--tw-backdrop-blur:blur(4px);-webkit-backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia);backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia)}.transition{transition-property:color, background-color, border-color, fill, stroke, opacity, box-shadow, transform, filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.transition-all{transition-property:all;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.duration-300{transition-duration:300ms}.duration-1000{transition-duration:1000ms}.ease-out{transition-timing-function:cubic-bezier(0, 0, 0.2, 1)}.selection\:bg-purple-500 *::selection{--tw-bg-opacity:1;background-color:rgb(168 85 247 / var(--tw-bg-opacity, 1))}.selection\:text-white *::selection{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.selection\:bg-purple-500::selection{--tw-bg-opacity:1;background-color:rgb(168 85 247 / var(--tw-bg-opacity, 1))}.selection\:text-white::selection{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.hover\:scale-\[1\.03\]:hover{--tw-scale-x:1.03;--tw-scale-y:1.03;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.hover\:border-cyan-400\/60:hover{border-color:rgb(34 211 238 / 0.6)}.hover\:border-purple-400\/60:hover{border-color:rgb(192 132 252 / 0.6)}.hover\:border-purple-500\/35:hover{border-color:rgb(168 85 247 / 0.35)}.hover\:bg-slate-700:hover{--tw-bg-opacity:1;background-color:rgb(51 65 85 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-800:hover{--tw-bg-opacity:1;background-color:rgb(30 41 59 / var(--tw-bg-opacity, 1))}.hover\:from-red-500:hover{--tw-gradient-from:#ef4444 var(--tw-gradient-from-position);--tw-gradient-to:rgb(239 68 68 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.hover\:to-rose-500:hover{--tw-gradient-to:#f43f5e var(--tw-gradient-to-position)}.hover\:text-slate-200:hover{--tw-text-opacity:1;color:rgb(226 232 240 / var(--tw-text-opacity, 1))}.hover\:text-white:hover{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.hover\:underline:hover{-webkit-text-decoration-line:underline;text-decoration-line:underline}.hover\:brightness-110:hover{--tw-brightness:brightness(1.1);filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.focus\:border-cyan-400:focus{--tw-border-opacity:1;border-color:rgb(34 211 238 / var(--tw-border-opacity, 1))}.focus\:border-purple-400:focus{--tw-border-opacity:1;border-color:rgb(192 132 252 / var(--tw-border-opacity, 1))}.focus\:ring-2:focus{--tw-ring-offset-shadow:var(--tw-ring-inset) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color);--tw-ring-shadow:var(--tw-ring-inset) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color);box-shadow:var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow, 0 0 #0000)}.focus\:ring-amber-400\/30:focus{--tw-ring-color:rgb(251 191 36 / 0.3)}.focus\:ring-purple-500\/20:focus{--tw-ring-color:rgb(168 85 247 / 0.2)}.active\:scale-95:active{--tw-scale-x:.95;--tw-scale-y:.95;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.active\:scale-\[0\.98\]:active{--tw-scale-x:0.98;--tw-scale-y:0.98;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.group:hover .group-hover\:opacity-100{opacity:1}@media (min-width: 640px){.sm\:h-36{height:9rem}.sm\:w-36{width:9rem}.sm\:grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.sm\:flex-row{flex-direction:row}.sm\:items-end{align-items:flex-end}.sm\:items-center{align-items:center}.sm\:self-end{align-self:flex-end}.sm\:self-center{align-self:center}.sm\:p-8{padding:2rem}.sm\:p-5{padding:1.25rem}.sm\:p-7{padding:1.75rem}.sm\:px-6{padding-left:1.5rem;padding-right:1.5rem}.sm\:py-10{padding-top:2.5rem;padding-bottom:2.5rem}.sm\:text-right{text-align:right}.sm\:text-5xl{font-size:3rem;line-height:1}.sm\:text-base{font-size:1rem;line-height:1.5rem}.sm\:text-sm{font-size:0.875rem;line-height:1.25rem}.sm\:text-2xl{font-size:1.5rem;line-height:2rem}.sm\:text-3xl{font-size:1.875rem;line-height:2.25rem}.sm\:text-4xl{font-size:2.25rem;line-height:2.5rem}.sm\:text-xs{font-size:0.75rem;line-height:1rem}}@media (min-width: 768px){.md\:flex-row{flex-direction:row}.md\:items-end{align-items:flex-end}}@media (min-width: 1024px){.lg\:col-span-5{grid-column:span 5 / span 5}.lg\:col-span-7{grid-column:span 7 / span 7}.lg\:grid-cols-12{grid-template-columns:repeat(12, minmax(0, 1fr))}.lg\:p-10{padding:2.5rem}.lg\:px-8{padding-left:2rem;padding-right:2rem}}</style></head>
+<body class="antialiased selection:bg-purple-500 selection:text-white">
+
+    <!-- מעטפת ראשית רספונסיבית -->
+    <div class="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10">
+
+        <!-- סרגל כלים עליון ליוצר (תצוגה מקדימה ללוגו והורדת קובץ מוכן ל-GitHub Pages) -->
+        <div class="mb-5 rounded-2xl bg-slate-900/80 border border-cyan-500/25 px-4 py-3 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs sm:text-sm">
+            <div class="flex items-center gap-2 text-slate-300 text-center sm:text-right">
+                <span class="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-cyan-500/15 text-cyan-300 font-bold shrink-0">⚡</span>
+                <span>מוכן להעלאה ל-<strong>GitHub Pages</strong>: העלה יחד את <code class="px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300 font-mono">index.html</code> ואת <code class="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 font-mono">logo.jpg</code>.</span>
+            </div>
+            <div class="flex flex-wrap items-center justify-center gap-2 shrink-0">
+                <input type="file" id="previewLogoInput" accept="image/*" class="hidden" onchange="previewLocalLogoFile(event)">
+                <button type="button" onclick="document.getElementById('previewLogoInput').click()" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-purple-200 border border-purple-400/35 font-semibold transition-all active:scale-95">
+                    <span>🖼️</span>
+                    <span>בחר תמונת לוגו לתצוגה מקדימה</span>
+                </button>
+                <button type="button" onclick="downloadGitHubReadyHtml()" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-l from-cyan-500 via-purple-600 to-pink-500 hover:brightness-110 text-white font-bold shadow-lg shadow-purple-600/25 transition-all active:scale-95">
+                    <span>⬇️</span>
+                    <span>הורד index.html מוכן ל-GitHub</span>
+                </button>
+            </div>
+        </div>
+
+        <!-- חלק עליון (Header): לוגו הקפיברה הניאוני הרשמי, שם הערוץ ופרטי התוכן -->
+        <header class="relative overflow-hidden rounded-3xl glass-card p-6 sm:p-8 lg:p-10 mb-7">
+            <!-- זוהר רקע דקורטיבי -->
+            <div class="absolute -top-28 -right-28 w-72 h-72 bg-purple-600/20 rounded-full blur-3xl pointer-events-none"></div>
+            <div class="absolute -bottom-28 -left-28 w-72 h-72 bg-cyan-400/20 rounded-full blur-3xl pointer-events-none"></div>
+
+            <div class="relative flex flex-col md:flex-row items-center justify-between gap-7">
+                <!-- לוגו + כותרת ותיאור -->
+                <div class="flex flex-col sm:flex-row items-center text-center sm:text-right gap-6">
+                    <!-- מסגרת הלוגו הרשמי -->
+                    <div class="relative group shrink-0">
+                        <div class="absolute -inset-1.5 rounded-full bg-gradient-to-tr from-cyan-400 via-purple-500 to-amber-400 opacity-85 blur-md group-hover:opacity-100 transition duration-300"></div>
+                        <div class="relative w-32 h-32 sm:w-36 sm:h-36 rounded-full p-1 bg-gradient-to-tr from-cyan-400 via-purple-500 to-amber-400 neon-logo-halo">
+                            <div class="w-full h-full rounded-full bg-[#0e1229] overflow-hidden flex items-center justify-center relative">
+                                <!-- תמונת הלוגו הרשמית logo.jpg -->
+                                <img id="channelLogoImg" src="logo.jpg" alt="Mono Gaming Logo" onerror="handleLogoFallback()" class="w-full h-full object-cover object-center">
+
+                                <!-- גיבוי SVG איכותי בסגנון לוגו הקפיברה הניאוני עם MONO מתחתיה -->
+                                <svg id="channelLogoSvgFallback" viewBox="0 0 180 180" class="w-full h-full hidden" xmlns="http://www.w3.org/2000/svg" aria-label="לוגו הקפיברה הניאוני של Mono Gaming">
+                                    <defs>
+                                        <linearGradient id="capyCosmicBg" x1="0%" y1="100%" x2="100%" y2="0%">
+                                            <stop offset="0%" stop-color="#0b0e1f"></stop>
+                                            <stop offset="55%" stop-color="#171738"></stop>
+                                            <stop offset="100%" stop-color="#2e1454"></stop>
+                                        </linearGradient>
+                                        <linearGradient id="capyNeonSpectrum" x1="0%" y1="60%" x2="100%" y2="15%">
+                                            <stop offset="0%" stop-color="#38bdf8"></stop>
+                                            <stop offset="42%" stop-color="#a855f7"></stop>
+                                            <stop offset="76%" stop-color="#ec4899"></stop>
+                                            <stop offset="100%" stop-color="#f59e0b"></stop>
+                                        </linearGradient>
+                                        <filter id="softNeonGlow" x="-20%" y="-20%" width="140%" height="140%">
+                                            <feGaussianBlur stdDeviation="2.2" result="blur"></feGaussianBlur>
+                                            <feMerge>
+                                                <feMergeNode in="blur"></feMergeNode>
+                                                <feMergeNode in="SourceGraphic"></feMergeNode>
+                                            </feMerge>
+                                        </filter>
+                                    </defs>
+                                    <circle cx="90" cy="90" r="90" fill="url(#capyCosmicBg)"></circle>
+                                    <!-- טבעת ניאון היקפית סביב הקפיברה -->
+                                    <path d="M 62 111 A 39 39 0 1 1 106 116" fill="none" stroke="url(#capyNeonSpectrum)" stroke-width="3.6" stroke-linecap="round" filter="url(#softNeonGlow)"></path>
+                                    <!-- צללית קפיברה יושבת בגרדיאנט ניאון מלא -->
+                                    <path d="M 68 119 C 61 119 57 111 58 99 C 60 85 69 72 80 67 C 80 60 84 56 87 60 C 90 56 94 56 96 61 C 107 62 116 68 117 77 C 118 84 113 89 105 90 C 102 90 99 92 99 98 L 101 114 C 101 118 98 119 94 119 L 89 119 C 89 115 90 112 90 106 L 83 106 L 83 119 L 68 119 Z" fill="url(#capyNeonSpectrum)" stroke="#12142b" stroke-width="1.8" stroke-linejoin="round"></path>
+                                    <!-- פרטים פנימיים עדינים -->
+                                    <ellipse cx="100" cy="70" rx="2.7" ry="1.8" fill="#12142b"></ellipse>
+                                    <path d="M 111 74 L 111 85" stroke="#12142b" stroke-width="1.8" stroke-linecap="round"></path>
+                                    <path d="M 72 91 C 77 96 77 106 71 111" fill="none" stroke="#12142b" stroke-width="2" stroke-linecap="round"></path>
+                                    <!-- כיתוב MONO מתחת לטבעת -->
+                                    <text x="90" y="150" text-anchor="middle" fill="url(#capyNeonSpectrum)" font-family="Inter, sans-serif" font-weight="900" font-size="24" letter-spacing="5">MONO</text>
+                                </svg>
+                            </div>
+                        </div>
+                        <span class="absolute -bottom-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap px-3 py-0.5 rounded-full text-[11px] font-extrabold bg-[#090c1c] text-cyan-300 border border-cyan-400/45 shadow-md">
+                            PS5 • PC GAMING
+                        </span>
+                    </div>
+
+                    <!-- כותרת ותיאור הערוץ -->
+                    <div>
+                        <div class="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-purple-500/15 border border-purple-400/30 text-purple-200 text-xs font-bold mb-3">
+                            <span class="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
+                            עמוד התמיכה והקהילה הרשמי
+                        </div>
+                        <h1 class="font-display text-3xl sm:text-5xl font-black tracking-tight text-white mb-2">
+                            Mono <span class="bg-gradient-to-l from-cyan-400 via-purple-400 to-amber-300 bg-clip-text text-transparent">Gaming</span>
+                        </h1>
+                        <p class="text-slate-300 text-sm sm:text-base max-w-xl leading-relaxed">
+                            סדרות עלילה ארוכות מההתחלה ועד הסוף, גילוי סודות ופלטינום ב-<strong class="text-cyan-300">Astro's Playroom</strong> ו-<strong class="text-purple-300">Astro Bot</strong>, לצד קרבות ואתגרים ב-<strong class="text-amber-300">Call of Duty</strong> (PS5 ו-PC). כאן מציעים אתגרים לפרקים הבאים ומפרגנים לקהילה!
+                        </p>
+                    </div>
+                </div>
+
+                <!-- כפתור מעבר ליוטיוב -->
+                <div class="flex flex-col items-center md:items-end gap-2.5 shrink-0">
+                    <a href="https://www.youtube.com/@EMIT11" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-2.5 px-6 py-3.5 rounded-2xl bg-gradient-to-l from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 text-white font-extrabold text-sm sm:text-base transition-all shadow-lg shadow-red-600/30 hover:scale-[1.03] active:scale-95">
+                        <svg class="w-5 h-5 fill-current" viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"></path>
+                        </svg>
+                        <span>לערוץ ב-YouTube</span>
+                    </a>
+                    <span class="text-xs text-slate-400">הצטרפו למסע אל 100 העוקבים הראשונים 🚀</span>
+                </div>
+            </div>
+        </header>
+
+        <!-- מד יעד העוקבים: 49 מתוך 100 עוקבים (ללא אזכור ציוד) -->
+        <section class="glass-card rounded-3xl p-6 sm:p-7 mb-7 border-purple-500/25 relative overflow-hidden">
+            <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-4">
+                <div>
+                    <div class="inline-flex items-center gap-2 text-xs font-bold text-cyan-300 uppercase tracking-wider mb-1">
+                        <span>🎯</span>
+                        <span>יעד הקהילה הנוכחי</span>
+                    </div>
+                    <h2 class="font-display text-2xl sm:text-3xl font-black text-white">
+                        הדרך ל-<span class="text-amber-300">100 עוקבים</span> ב-Mono Gaming!
+                    </h2>
+                    <p class="text-slate-300 text-xs sm:text-sm mt-1">
+                        כל הירשמות לערוץ, לייק, תגובה ותמיכה הולכים ישירות לחגיגות ציוני דרך של הקהילה, סדרות עלילה ארוכות ואתגרים שאתם בוחרים לפרקים הבאים.
+                    </p>
+                </div>
+
+                <div class="flex items-baseline gap-2 bg-[#090c1c]/90 border border-slate-700/70 px-4 py-2.5 rounded-2xl shrink-0 self-start sm:self-end">
+                    <span id="subsCurrentDisplay" class="font-monoDisplay text-3xl sm:text-4xl font-black bg-gradient-to-l from-cyan-300 to-purple-300 bg-clip-text text-transparent">49</span>
+                    <span class="text-slate-400 font-bold text-sm">/ <span id="subsGoalDisplay">100</span> עוקבים</span>
+                    <span id="subsPercentBadge" class="mr-2 px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-emerald-500/15 text-emerald-300 border border-emerald-400/30">49%</span>
+                </div>
+            </div>
+
+            <!-- פס התקדמות מונפש -->
+            <div class="relative w-full h-5 rounded-full bg-[#090c1c] border border-slate-700/80 p-1 overflow-hidden">
+                <div id="subsProgressBar" class="progress-neon-fill h-full rounded-full transition-all duration-1000 ease-out" style="width: 49%;"></div>
+            </div>
+
+            <!-- תחנות ביניים בדרך ל-100 -->
+            <div class="grid grid-cols-4 text-[11px] sm:text-xs font-semibold text-slate-400 mt-2.5 px-1">
+                <div class="text-right text-cyan-300">✓ התחלת המסע (0)</div>
+                <div class="text-center text-purple-300">★ חצי הדרך (50)</div>
+                <div class="text-center text-pink-300">🔥 הישורת האחרונה (75)</div>
+                <div class="text-left text-amber-300">🏆 ספיישל 100 עוקבים!</div>
+            </div>
+        </section>
+
+        <!-- רשת ראשית: כרטיס תמיכה ותרומות + קיר תומכים והצעות לקהילה -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">
+
+            <!-- עמודה ימנית: כרטיס תמיכה ותרומות (5 עמודות מתוך 12) -->
+            <section class="lg:col-span-5 glass-card rounded-3xl p-6 sm:p-7 border-cyan-500/20">
+                <div class="flex items-center gap-3 mb-4">
+                    <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-amber-400/20 to-pink-500/20 border border-amber-400/35 flex items-center justify-center text-2xl">
+                        💜
+                    </div>
+                    <div>
+                        <h2 class="font-display text-xl sm:text-2xl font-extrabold text-white">פרגון ותמיכה בערוץ</h2>
+                        <p class="text-xs text-slate-400">תרומה סמלית להמשך סדרות ארוכות ואתגרי קהילה</p>
+                    </div>
+                </div>
+
+                <p class="text-slate-300 text-xs sm:text-sm leading-relaxed mb-5">
+                    אוהבים את הסדרות של <span class="text-cyan-300 font-semibold">Astro Bot</span> ו-<span class="text-amber-300 font-semibold">Call of Duty</span>? תוכלו לפרגן לערוץ בכל סכום שנוח לכם — וגם תמיכה בחינם דרך הצעת אתגר מגניב למטה עושה את כל ההבדל!
+                </p>
+
+                <!-- בחירת סכום בשקלים -->
+                <div class="mb-5">
+                    <label class="block text-xs font-bold text-slate-300 mb-2.5">1. בחרו סכום תמיכה (₪):</label>
+                    <div class="grid grid-cols-4 gap-2 mb-3" id="presetAmountsGrid">
+                        <button type="button" data-amount="10" onclick="selectPresetAmount(10)" class="amount-btn py-2.5 rounded-xl font-monoDisplay font-extrabold text-sm border border-slate-700 bg-slate-900/80 text-slate-200 hover:border-cyan-400/60 transition-all">
+                            ₪10
+                        </button>
+                        <button type="button" data-amount="25" onclick="selectPresetAmount(25)" class="amount-btn py-2.5 rounded-xl font-monoDisplay font-extrabold text-sm border-2 border-cyan-400 bg-cyan-500/15 text-cyan-200 shadow-md shadow-cyan-500/15 transition-all">
+                            ₪25
+                        </button>
+                        <button type="button" data-amount="50" onclick="selectPresetAmount(50)" class="amount-btn py-2.5 rounded-xl font-monoDisplay font-extrabold text-sm border border-slate-700 bg-slate-900/80 text-slate-200 hover:border-cyan-400/60 transition-all">
+                            ₪50
+                        </button>
+                        <button type="button" data-amount="100" onclick="selectPresetAmount(100)" class="amount-btn py-2.5 rounded-xl font-monoDisplay font-extrabold text-sm border border-slate-700 bg-slate-900/80 text-slate-200 hover:border-cyan-400/60 transition-all">
+                            ₪100
+                        </button>
+                    </div>
+
+                    <!-- סכום מותאם אישית -->
+                    <div class="relative">
+                        <input type="number" id="customAmountInput" min="1" max="5000" placeholder="או הקלידו סכום אחר בשקלים..." oninput="handleCustomAmountInput(this.value)" class="w-full rounded-xl bg-[#090c1c] border border-slate-700/90 focus:border-purple-400 focus:ring-2 focus:ring-purple-500/20 px-4 py-2.5 pl-10 text-sm text-white placeholder-slate-500 outline-none transition-all">
+                        <span class="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-sm">₪</span>
+                    </div>
+                </div>
+
+                <!-- בחירת אמצעי תשלום -->
+                <div class="mb-6">
+                    <label class="block text-xs font-bold text-slate-300 mb-2.5">2. בחרו אמצעי תשלום:</label>
+                    <div class="grid grid-cols-3 gap-2.5" id="paymentMethodsGrid">
+                        <button type="button" data-method="Bit" onclick="selectPaymentMethod('Bit')" class="method-btn flex flex-col items-center justify-center gap-1 py-3 px-2 rounded-2xl border-2 border-cyan-400 bg-cyan-500/15 text-white transition-all">
+                            <span class="px-2 py-0.5 rounded-md bg-cyan-400/20 text-cyan-300 font-monoDisplay font-black text-xs">bit</span>
+                            <span class="text-xs font-bold">ביט</span>
+                        </button>
+
+                        <button type="button" data-method="PayBox" onclick="selectPaymentMethod('PayBox')" class="method-btn flex flex-col items-center justify-center gap-1 py-3 px-2 rounded-2xl border border-slate-700 bg-slate-900/80 text-slate-300 hover:border-purple-400/60 transition-all">
+                            <span class="px-2 py-0.5 rounded-md bg-sky-400/20 text-sky-300 font-monoDisplay font-black text-xs">PayBox</span>
+                            <span class="text-xs font-bold">פייבוקס</span>
+                        </button>
+
+                        <button type="button" data-method="PayPal" onclick="selectPaymentMethod('PayPal')" class="method-btn flex flex-col items-center justify-center gap-1 py-3 px-2 rounded-2xl border border-slate-700 bg-slate-900/80 text-slate-300 hover:border-purple-400/60 transition-all">
+                            <span class="px-2 py-0.5 rounded-md bg-indigo-400/20 text-indigo-300 font-monoDisplay font-black text-xs">PayPal</span>
+                            <span class="text-xs font-bold">פייפאל</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- כפתור אישור תרומה -->
+                <button type="button" onclick="openSupportModal()" class="w-full py-3.5 px-5 rounded-2xl bg-gradient-to-l from-cyan-500 via-purple-600 to-pink-500 hover:brightness-110 text-white font-extrabold text-base shadow-xl shadow-purple-600/30 transition-all active:scale-[0.98] flex items-center justify-center gap-2">
+                    <span>✨</span>
+                    <span id="supportCtaLabel">תמיכה בסך ₪25 דרך Bit</span>
+                </button>
+
+                <p class="text-[11px] text-slate-400 text-center mt-3">
+                    אין חובה לתרום כדי ליהנות מהערוץ — כל הצעה בקיר הקהילה מתקבלת באהבה!
+                </p>
+            </section>
+
+            <!-- עמודה שמאלית: קיר תומכים והצעות לקהילה (7 עמודות מתוך 12) -->
+            <section class="lg:col-span-7 glass-card rounded-3xl p-6 sm:p-7 border-purple-500/20">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5">
+                    <div class="flex items-center gap-3">
+                        <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-cyan-400/20 to-purple-500/20 border border-cyan-400/35 flex items-center justify-center text-2xl">
+                            🎮
+                        </div>
+                        <div>
+                            <h2 class="font-display text-xl sm:text-2xl font-extrabold text-white">קיר תומכים והצעות לקהילה</h2>
+                            <p class="text-xs text-slate-400">הציעו אתגר, שלב סודי או סדרה לפרקים הבאים</p>
+                        </div>
+                    </div>
+
+                    <button type="button" onclick="resetCommunityWall()" class="self-start sm:self-center px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-900/90 hover:bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-700/80 transition-all">
+                        איפוס דוגמאות ↺
+                    </button>
+                </div>
+
+                <!-- טופס הוספת הודעה / הצעת אתגר -->
+                <form id="communityWallForm" onsubmit="submitCommunityPost(event)" class="bg-[#090c1c]/85 border border-slate-800 rounded-2xl p-4 sm:p-5 mb-6">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
+                        <div>
+                            <label for="viewerNickname" class="block text-xs font-bold text-slate-300 mb-1">השם או הכינוי שלך:</label>
+                            <input type="text" id="viewerNickname" required="" maxlength="28" placeholder="לדוגמה: נועם_PS5" class="w-full rounded-xl bg-slate-900/95 border border-slate-700 focus:border-cyan-400 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 outline-none transition-all">
+                        </div>
+
+                        <div>
+                            <label for="gameSelect" class="block text-xs font-bold text-slate-300 mb-1">לאיזה משחק ההצעה?</label>
+                            <select id="gameSelect" class="w-full rounded-xl bg-slate-900/95 border border-slate-700 focus:border-purple-400 px-3.5 py-2.5 text-sm text-white outline-none transition-all">
+                                <option value="Astro Bot">🤖 Astro Bot</option>
+                                <option value="Astro's Playroom">🎮 Astro's Playroom</option>
+                                <option value="Call of Duty">🎯 Call of Duty</option>
+                                <option value="אחר">✨ משחק אחר / כללי</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="mb-3">
+                        <label for="challengeMessage" class="block text-xs font-bold text-slate-300 mb-1">האתגר, רעיון לפרק או הודעת פרגון:</label>
+                        <textarea id="challengeMessage" required="" rows="2" maxlength="220" placeholder="כתבו כאן אתגר מגניב לפרק הבא, שלב סודי שכדאי לבדוק או מילה טובה לערוץ..." class="w-full rounded-xl bg-slate-900/95 border border-slate-700 focus:border-purple-400 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 outline-none transition-all resize-none"></textarea>
+                    </div>
+
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <label class="inline-flex items-center gap-2.5 cursor-pointer select-none text-xs text-slate-300">
+                            <input type="checkbox" id="attachSupportBadge" class="w-4 h-4 rounded border-slate-600 bg-slate-800 text-amber-400 focus:ring-amber-400/30">
+                            <span>צרף תג <strong class="text-amber-300">⭐ תומך קהילה</strong> להודעה שלי</span>
+                        </label>
+
+                        <button type="submit" class="px-5 py-2.5 rounded-xl bg-gradient-to-l from-purple-600 to-cyan-500 hover:brightness-110 text-white font-bold text-sm shadow-lg shadow-cyan-500/20 transition-all active:scale-95">
+                            פרסם בקיר הקהילה 🚀
+                        </button>
+                    </div>
+                </form>
+
+                <!-- סינון מהיר לפי משחק -->
+                <div class="flex flex-wrap items-center gap-2 mb-4" id="gameFilterBar">
+                    <button type="button" data-filter="all" onclick="filterWallPosts('all')" class="filter-pill px-3 py-1 rounded-full text-xs font-bold bg-purple-500/25 text-purple-200 border border-purple-400/40 transition-all">
+                        הכל
+                    </button>
+                    <button type="button" data-filter="Astro Bot" onclick="filterWallPosts('Astro Bot')" class="filter-pill px-3 py-1 rounded-full text-xs font-semibold bg-slate-900/90 text-slate-400 border border-slate-700/80 hover:text-white transition-all">
+                        🤖 Astro Bot
+                    </button>
+                    <button type="button" data-filter="Astro's Playroom" onclick="filterWallPosts(" astro's="" playroom")"="" class="filter-pill px-3 py-1 rounded-full text-xs font-semibold bg-slate-900/90 text-slate-400 border border-slate-700/80 hover:text-white transition-all">
+                        🎮 Astro's Playroom
+                    </button>
+                    <button type="button" data-filter="Call of Duty" onclick="filterWallPosts('Call of Duty')" class="filter-pill px-3 py-1 rounded-full text-xs font-semibold bg-slate-900/90 text-slate-400 border border-slate-700/80 hover:text-white transition-all">
+                        🎯 Call of Duty
+                    </button>
+                </div>
+
+                <!-- רשימת ההודעות והאתגרים -->
+                <div id="communityPostsList" class="space-y-3.5 max-h-[440px] overflow-y-auto pl-1">
+                    <article class="animate-pop-card rounded-2xl bg-[#090c1c]/90 border border-slate-800/90 hover:border-purple-500/35 p-4 transition-all">
+                        <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <span class="font-extrabold text-sm text-white">אורי_גיימינג</span>
+                                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-400/20 text-amber-300 border border-amber-400/35">⭐ תומך קהילה</span>
+                                <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border bg-purple-500/20 text-purple-200 border-purple-400/35">
+                                    <span>🤖</span>
+                                    <span>Astro Bot</span>
+                                </span>
+                            </div>
+                            <span class="text-[11px] text-slate-500">לפני יומיים</span>
+                        </div>
+                        <p class="text-slate-200 text-xs sm:text-sm leading-relaxed">תעשה פרק ספיישל שבו אתה מנסה למצוא את כל הבוטים הסודיים בלי להיעזר במדריך! הסדרה שלך מטורפת.</p>
+                    </article>
+                
+                    <article class="animate-pop-card rounded-2xl bg-[#090c1c]/90 border border-slate-800/90 hover:border-purple-500/35 p-4 transition-all">
+                        <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <span class="font-extrabold text-sm text-white">דניאל_PS5</span>
+                                
+                                <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border bg-cyan-500/20 text-cyan-200 border-cyan-400/35">
+                                    <span>🎮</span>
+                                    <span>Astro's Playroom</span>
+                                </span>
+                            </div>
+                            <span class="text-[11px] text-slate-500">לפני 4 ימים</span>
+                        </div>
+                        <p class="text-slate-200 text-xs sm:text-sm leading-relaxed">ה-100% פלטינום שעשית ב-Astro’s Playroom היה תענוג לצפייה! מחכה לראות אותך שובר שיאים גם בשלבי הספידראן.</p>
+                    </article>
+                
+                    <article class="animate-pop-card rounded-2xl bg-[#090c1c]/90 border border-slate-800/90 hover:border-purple-500/35 p-4 transition-all">
+                        <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <span class="font-extrabold text-sm text-white">רועי_COD</span>
+                                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-400/20 text-amber-300 border border-amber-400/35">⭐ תומך קהילה</span>
+                                <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border bg-amber-500/20 text-amber-200 border-amber-400/35">
+                                    <span>🎯</span>
+                                    <span>Call of Duty</span>
+                                </span>
+                            </div>
+                            <span class="text-[11px] text-slate-500">לפני שבוע</span>
+                        </div>
+                        <p class="text-slate-200 text-xs sm:text-sm leading-relaxed">אתגר לפרק הבא ב-Call of Duty: לנצח משחק שלם רק עם נשק אקראי שאתה מרים מהרצפה! בהצלחה בדרך ל-100 עוקבים 🔥</p>
+                    </article>
+                </div>
+            </section>
+        </div>
+
+        <!-- כותרת תחתונה (Footer) -->
+        <footer class="mt-10 pt-6 border-t border-slate-800/80 text-center text-xs text-slate-400 space-y-2">
+            <div class="flex flex-wrap items-center justify-center gap-2 text-slate-300 font-semibold">
+                <span>Mono Gaming</span>
+                <span class="text-slate-600">•</span>
+                <a href="https://www.youtube.com/@EMIT11" target="_blank" rel="noopener noreferrer" class="text-cyan-300 hover:underline">@EMIT11 ב-YouTube</a>
+                <span class="text-slate-600">•</span>
+                <span>PS5 &amp; PC Gaming</span>
+            </div>
+            <p class="text-[11px] text-slate-500 max-w-xl mx-auto">
+                טיפ להעלאה ל-GitHub Pages: שמרו את הקובץ בשם <code class="text-slate-300">index.html</code> יחד עם תמונת הלוגו <code class="text-slate-300">logo.jpg</code> באותה תיקייה בפרויקט <code class="text-slate-300">mono-gaming</code>.
+            </p>
+        </footer>
+    </div>
+
+    <!-- חלון אישור תמיכה ותרומה (Modal מותאם אישית - ללא alert) -->
+    <div id="supportModal" class="fixed inset-0 z-50 hidden items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
+        <div class="glass-card max-w-md w-full rounded-3xl p-6 sm:p-7 border-cyan-400/35 relative animate-pop-card">
+            <button type="button" onclick="closeSupportModal()" class="absolute top-4 left-4 w-8 h-8 rounded-full bg-slate-800/90 hover:bg-slate-700 text-slate-300 flex items-center justify-center text-sm font-bold">
+                ✕
+            </button>
+
+            <div class="text-center mb-5">
+                <div class="w-14 h-14 mx-auto mb-3 rounded-2xl bg-gradient-to-tr from-cyan-500/25 to-purple-500/25 border border-cyan-400/40 flex items-center justify-center text-3xl">
+                    🎉
+                </div>
+                <h3 class="font-display text-2xl font-black text-white mb-1">תודה על הפרגון ל-Mono Gaming!</h3>
+                <p id="modalSummaryText" class="text-sm text-cyan-300 font-bold">תמיכה בסך ₪25 באמצעות Bit</p>
+            </div>
+
+            <div id="modalDynamicBody" class="bg-[#090c1c] border border-slate-800 rounded-2xl p-4 text-xs sm:text-sm text-slate-300 leading-relaxed mb-5">
+                <!-- תוכן דינמי לפי הגדרות PAYMENT_LINKS -->
+            </div>
+
+            <div class="flex flex-col sm:flex-row gap-2.5">
+                <a id="modalExternalPayBtn" href="#" target="_blank" rel="noopener noreferrer" class="hidden flex-1 py-3 px-4 rounded-xl bg-gradient-to-l from-cyan-500 to-purple-600 text-white font-extrabold text-sm text-center shadow-lg">
+                    מעבר לקישור התשלום ↗
+                </a>
+                <button type="button" onclick="confirmDemoContribution()" class="flex-1 py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-sm transition-all">
+                    סגור והוסף תג תומך בטופס
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- הודעת Toast צפה למשוב מהיר -->
+    <div id="toastNotification" class="fixed bottom-5 right-5 z-50 hidden max-w-sm rounded-2xl bg-slate-900/95 border border-cyan-400/40 px-4 py-3 shadow-2xl backdrop-blur-md">
+        <div class="flex items-start gap-3">
+            <span id="toastIcon" class="text-xl">✨</span>
+            <div>
+                <p id="toastTitle" class="text-sm font-extrabold text-white"></p>
+                <p id="toastDesc" class="text-xs text-slate-300 mt-0.5"></p>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // =========================================================================
+        // הגדרות קלות לעריכה עבור בעל הערוץ (Mono Gaming)
+        // =========================================================================
+        const CURRENT_SUBSCRIBERS = 49;
+        const GOAL_SUBSCRIBERS = 100;
+
+        // הדביקו כאן את הקישורים האמיתיים שלכם כשתרצו לחבר סליקה/העברה ישירה:
+        const PAYMENT_LINKS = {
+            Bit: '',     // לדוגמה: 'https://www.bitpay.co.il/app/...'
+            PayBox: '',  // לדוגמה: 'https://payboxapp.page.link/...'
+            PayPal: ''   // לדוגמה: 'https://www.paypal.me/YourUsername'
+        };
+
+        // =========================================================================
+        // מצב פנימי של העמוד (State)
+        // =========================================================================
+        let selectedAmount = 25;
+        let selectedMethod = 'Bit';
+        let activeGameFilter = 'all';
+
+        const STORAGE_KEY = 'mono_gaming_community_wall_v1';
+
+        const DEFAULT_WALL_POSTS = [
+            {
+                id: 'seed-1',
+                nickname: 'אורי_גיימינג',
+                game: 'Astro Bot',
+                message: 'תעשה פרק ספיישל שבו אתה מנסה למצוא את כל הבוטים הסודיים בלי להיעזר במדריך! הסדרה שלך מטורפת.',
+                isSupporter: true,
+                timeLabel: 'לפני יומיים'
+            },
+            {
+                id: 'seed-2',
+                nickname: 'דניאל_PS5',
+                game: "Astro's Playroom",
+                message: 'ה-100% פלטינום שעשית ב-Astro’s Playroom היה תענוג לצפייה! מחכה לראות אותך שובר שיאים גם בשלבי הספידראן.',
+                isSupporter: false,
+                timeLabel: 'לפני 4 ימים'
+            },
+            {
+                id: 'seed-3',
+                nickname: 'רועי_COD',
+                game: 'Call of Duty',
+                message: 'אתגר לפרק הבא ב-Call of Duty: לנצח משחק שלם רק עם נשק אקראי שאתה מרים מהרצפה! בהצלחה בדרך ל-100 עוקבים 🔥',
+                isSupporter: true,
+                timeLabel: 'לפני שבוע'
+            }
+        ];
+
+        // =========================================================================
+        // טיפול בלוגו הרשמי (logo.jpg + גיבוי SVG + תצוגה מקדימה מקומית)
+        // =========================================================================
+        function handleLogoFallback() {
+            const img = document.getElementById('channelLogoImg');
+            const svg = document.getElementById('channelLogoSvgFallback');
+            if (img) img.classList.add('hidden');
+            if (svg) svg.classList.remove('hidden');
+        }
+
+        function previewLocalLogoFile(event) {
+            const file = event.target.files && event.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                const img = document.getElementById('channelLogoImg');
+                const svg = document.getElementById('channelLogoSvgFallback');
+                if (img && e.target && e.target.result) {
+                    img.src = e.target.result;
+                    img.classList.remove('hidden');
+                }
+                if (svg) svg.classList.add('hidden');
+                showToast('תמונת הלוגו נטענה לתצוגה מקדימה!', 'זכרו להעלות את הקובץ ל-GitHub בשם logo.jpg באותה תיקייה.', '🖼️');
+            };
+            reader.readAsDataURL(file);
+        }
+
+        function downloadGitHubReadyHtml() {
+            try {
+                // משכפל את המסמך ומנקה ממנו תצוגות זמניות כדי שיישמר קובץ נקי עם src="logo.jpg"
+                const clonedDoc = document.documentElement.cloneNode(true);
+                const clonedImg = clonedDoc.querySelector('#channelLogoImg');
+                const clonedSvg = clonedDoc.querySelector('#channelLogoSvgFallback');
+                const clonedModal = clonedDoc.querySelector('#supportModal');
+                const clonedToast = clonedDoc.querySelector('#toastNotification');
+
+                if (clonedImg) {
+                    clonedImg.setAttribute('src', 'logo.jpg');
+                    clonedImg.classList.remove('hidden');
+                }
+                if (clonedSvg) {
+                    clonedSvg.classList.add('hidden');
+                }
+                if (clonedModal) {
+                    clonedModal.classList.add('hidden');
+                    clonedModal.classList.remove('flex');
+                }
+                if (clonedToast) {
+                    clonedToast.classList.add('hidden');
+                }
+
+                const fullHtml = '<!DOCTYPE html>\n' + clonedDoc.outerHTML;
+                const blob = new Blob([fullHtml], { type: 'text/html;charset=utf-8' });
+                const downloadUrl = URL.createObjectURL(blob);
+
+                const a = document.createElement('a');
+                a.href = downloadUrl;
+                a.download = 'index.html';
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(downloadUrl);
+
+                showToast('קובץ index.html הורד בהצלחה!', 'העלו את index.html ואת logo.jpg יחד לפרויקט mono-gaming ב-GitHub.', '⬇️');
+            } catch (error) {
+                showToast('לא ניתן להוריד אוטומטית', 'נסו לשמור את העמוד דרך תפריט הדפדפן (Ctrl + S) בשם index.html.', '⚠️');
+            }
+        }
+
+        // =========================================================================
+        // עדכון מד יעד העוקבים (49 / 100)
+        // =========================================================================
+        function renderSubscribersGoal() {
+            const safePercent = Math.min(100, Math.max(0, Math.round((CURRENT_SUBSCRIBERS / GOAL_SUBSCRIBERS) * 100)));
+            document.getElementById('subsCurrentDisplay').textContent = CURRENT_SUBSCRIBERS;
+            document.getElementById('subsGoalDisplay').textContent = GOAL_SUBSCRIBERS;
+            document.getElementById('subsPercentBadge').textContent = safePercent + '%';
+            document.getElementById('subsProgressBar').style.width = safePercent + '%';
+        }
+
+        // =========================================================================
+        // לוגיקת תרומות ותמיכה
+        // =========================================================================
+        function selectPresetAmount(amount) {
+            selectedAmount = amount;
+            document.getElementById('customAmountInput').value = '';
+
+            document.querySelectorAll('.amount-btn').forEach(btn => {
+                const btnVal = Number(btn.getAttribute('data-amount'));
+                if (btnVal === amount) {
+                    btn.className = 'amount-btn py-2.5 rounded-xl font-monoDisplay font-extrabold text-sm border-2 border-cyan-400 bg-cyan-500/15 text-cyan-200 shadow-md shadow-cyan-500/15 transition-all';
+                } else {
+                    btn.className = 'amount-btn py-2.5 rounded-xl font-monoDisplay font-extrabold text-sm border border-slate-700 bg-slate-900/80 text-slate-200 hover:border-cyan-400/60 transition-all';
+                }
+            });
+
+            updateSupportCtaText();
+        }
+
+        function handleCustomAmountInput(rawValue) {
+            const parsed = Number(rawValue);
+            if (parsed > 0) {
+                selectedAmount = Math.round(parsed);
+                document.querySelectorAll('.amount-btn').forEach(btn => {
+                    btn.className = 'amount-btn py-2.5 rounded-xl font-monoDisplay font-extrabold text-sm border border-slate-700 bg-slate-900/80 text-slate-200 hover:border-cyan-400/60 transition-all';
+                });
+            } else {
+                selectedAmount = 25;
+                selectPresetAmount(25);
+                return;
+            }
+            updateSupportCtaText();
+        }
+
+        function selectPaymentMethod(method) {
+            selectedMethod = method;
+            document.querySelectorAll('.method-btn').forEach(btn => {
+                const isSelected = btn.getAttribute('data-method') === method;
+                if (isSelected) {
+                    btn.className = 'method-btn flex flex-col items-center justify-center gap-1 py-3 px-2 rounded-2xl border-2 border-cyan-400 bg-cyan-500/15 text-white transition-all';
+                } else {
+                    btn.className = 'method-btn flex flex-col items-center justify-center gap-1 py-3 px-2 rounded-2xl border border-slate-700 bg-slate-900/80 text-slate-300 hover:border-purple-400/60 transition-all';
+                }
+            });
+            updateSupportCtaText();
+        }
+
+        function updateSupportCtaText() {
+            const label = document.getElementById('supportCtaLabel');
+            if (label) {
+                label.textContent = `תמיכה בסך ₪${selectedAmount} דרך ${selectedMethod}`;
+            }
+        }
+
+        function openSupportModal() {
+            const modal = document.getElementById('supportModal');
+            const summary = document.getElementById('modalSummaryText');
+            const body = document.getElementById('modalDynamicBody');
+            const payBtn = document.getElementById('modalExternalPayBtn');
+
+            summary.textContent = `תמיכה בסך ₪${selectedAmount} באמצעות ${selectedMethod}`;
+
+            const configuredUrl = (PAYMENT_LINKS[selectedMethod] || '').trim();
+            if (configuredUrl) {
+                body.innerHTML = `
+                    <p class="mb-2">הקישור הרשמי עבור <strong>${selectedMethod}</strong> מוכן! לחצו על הכפתור למטה כדי להשלים העברה מאובטחת בסך <strong>₪${selectedAmount}</strong>.</p>
+                    <p class="text-slate-400 text-xs">לאחר מכן תוכלו לפרסם את השם שלכם ואת האתגר שבחרתם בקיר הקהילה.</p>
+                `;
+                payBtn.href = configuredUrl;
+                payBtn.classList.remove('hidden');
+            } else {
+                body.innerHTML = `
+                    <p class="text-amber-300 font-bold mb-1.5">מצב הדגמה פעיל כרגע 💡</p>
+                    <p class="mb-2">עדיין לא הוגדר קישור תשלום ישיר עבור <strong>${selectedMethod}</strong>.</p>
+                    <p class="text-slate-400 text-xs">בעל הערוץ יכול להדביק את הקישור האישי ל-Bit / PayBox / PayPal בתוך משתנה <code class="text-cyan-300">PAYMENT_LINKS</code> שבראש הסקריפט בקובץ <code class="text-cyan-300">index.html</code>.</p>
+                `;
+                payBtn.classList.add('hidden');
+            }
+
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+        }
+
+        function closeSupportModal() {
+            const modal = document.getElementById('supportModal');
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+        }
+
+        function confirmDemoContribution() {
+            closeSupportModal();
+            const badgeCheckbox = document.getElementById('attachSupportBadge');
+            if (badgeCheckbox) badgeCheckbox.checked = true;
+            const nicknameInput = document.getElementById('viewerNickname');
+            if (nicknameInput) nicknameInput.focus();
+            showToast('תג תומך קהילה סומן עבורך!', 'כתבו את השם והאתגר שלכם בקיר הקהילה כדי שיופיעו יחד.', '⭐');
+        }
+
+        // =========================================================================
+        // ניהול קיר תומכים והצעות לקהילה (LocalStorage)
+        // =========================================================================
+        function getWallPosts() {
+            try {
+                const raw = localStorage.getItem(STORAGE_KEY);
+                if (!raw) return [...DEFAULT_WALL_POSTS];
+                const parsed = JSON.parse(raw);
+                return Array.isArray(parsed) && parsed.length > 0 ? parsed : [...DEFAULT_WALL_POSTS];
+            } catch (e) {
+                return [...DEFAULT_WALL_POSTS];
+            }
+        }
+
+        function saveWallPosts(posts) {
+            try {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(posts));
+            } catch (e) {
+                // התעלמות אם אחסון מקומי חסום בדפדפן
+            }
+        }
+
+        function escapeHtml(str) {
+            const div = document.createElement('div');
+            div.textContent = str;
+            return div.innerHTML;
+        }
+
+        function getGameBadgeStyle(game) {
+            switch (game) {
+                case 'Astro Bot':
+                    return { icon: '🤖', classes: 'bg-purple-500/20 text-purple-200 border-purple-400/35' };
+                case "Astro's Playroom":
+                    return { icon: '🎮', classes: 'bg-cyan-500/20 text-cyan-200 border-cyan-400/35' };
+                case 'Call of Duty':
+                    return { icon: '🎯', classes: 'bg-amber-500/20 text-amber-200 border-amber-400/35' };
+                default:
+                    return { icon: '✨', classes: 'bg-pink-500/20 text-pink-200 border-pink-400/35' };
+            }
+        }
+
+        function renderCommunityWall() {
+            const listEl = document.getElementById('communityPostsList');
+            const allPosts = getWallPosts();
+            const filtered = activeGameFilter === 'all'
+                ? allPosts
+                : allPosts.filter(item => item.game === activeGameFilter);
+
+            if (filtered.length === 0) {
+                listEl.innerHTML = `
+                    <div class="text-center py-8 px-4 rounded-2xl bg-[#090c1c]/70 border border-slate-800 text-slate-400 text-sm">
+                        עדיין אין הצעות בקטגוריה הזו — תהיו הראשונים להציע אתגר! 🎮
+                    </div>
+                `;
+                return;
+            }
+
+            listEl.innerHTML = filtered.map(post => {
+                const badge = getGameBadgeStyle(post.game);
+                const supporterTag = post.isSupporter
+                    ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-400/20 text-amber-300 border border-amber-400/35">⭐ תומך קהילה</span>`
+                    : '';
+
+                return `
+                    <article class="animate-pop-card rounded-2xl bg-[#090c1c]/90 border border-slate-800/90 hover:border-purple-500/35 p-4 transition-all">
+                        <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <span class="font-extrabold text-sm text-white">${escapeHtml(post.nickname)}</span>
+                                ${supporterTag}
+                                <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${badge.classes}">
+                                    <span>${badge.icon}</span>
+                                    <span>${escapeHtml(post.game)}</span>
+                                </span>
+                            </div>
+                            <span class="text-[11px] text-slate-500">${escapeHtml(post.timeLabel || 'הרגע')}</span>
+                        </div>
+                        <p class="text-slate-200 text-xs sm:text-sm leading-relaxed">${escapeHtml(post.message)}</p>
+                    </article>
+                `;
+            }).join('');
+        }
+
+        function submitCommunityPost(event) {
+            event.preventDefault();
+            const nicknameEl = document.getElementById('viewerNickname');
+            const gameEl = document.getElementById('gameSelect');
+            const messageEl = document.getElementById('challengeMessage');
+            const badgeEl = document.getElementById('attachSupportBadge');
+
+            const nickname = nicknameEl.value.trim();
+            const game = gameEl.value;
+            const message = messageEl.value.trim();
+            const isSupporter = badgeEl.checked;
+
+            if (!nickname || !message) return;
+
+            const currentPosts = getWallPosts();
+            currentPosts.unshift({
+                id: 'post-' + Date.now(),
+                nickname,
+                game,
+                message,
+                isSupporter,
+                timeLabel: 'פורסם עכשיו'
+            });
+
+            saveWallPosts(currentPosts);
+            activeGameFilter = 'all';
+            updateFilterPillsUI();
+            renderCommunityWall();
+
+            messageEl.value = '';
+            badgeEl.checked = false;
+            showToast('ההצעה פורסמה בקיר הקהילה!', 'תודה על הרעיון לפרק הבא של Mono Gaming.', '🚀');
+        }
+
+        function filterWallPosts(filterValue) {
+            activeGameFilter = filterValue;
+            updateFilterPillsUI();
+            renderCommunityWall();
+        }
+
+        function updateFilterPillsUI() {
+            document.querySelectorAll('.filter-pill').forEach(btn => {
+                const isMatch = btn.getAttribute('data-filter') === activeGameFilter;
+                if (isMatch) {
+                    btn.className = 'filter-pill px-3 py-1 rounded-full text-xs font-bold bg-purple-500/25 text-purple-200 border border-purple-400/40 transition-all';
+                } else {
+                    btn.className = 'filter-pill px-3 py-1 rounded-full text-xs font-semibold bg-slate-900/90 text-slate-400 border border-slate-700/80 hover:text-white transition-all';
+                }
+            });
+        }
+
+        function resetCommunityWall() {
+            saveWallPosts([...DEFAULT_WALL_POSTS]);
+            activeGameFilter = 'all';
+            updateFilterPillsUI();
+            renderCommunityWall();
+            showToast('קיר הקהילה אופס', 'הוחזרו הודעות הדוגמה המקוריות של הערוץ.', '↺');
+        }
+
+        // =========================================================================
+        // הודעת Toast צפה
+        // =========================================================================
+        let toastTimeout = null;
+        function showToast(title, desc, icon = '✨') {
+            const toast = document.getElementById('toastNotification');
+            document.getElementById('toastIcon').textContent = icon;
+            document.getElementById('toastTitle').textContent = title;
+            document.getElementById('toastDesc').textContent = desc;
+
+            toast.classList.remove('hidden');
+            if (toastTimeout) clearTimeout(toastTimeout);
+            toastTimeout = setTimeout(() => {
+                toast.classList.add('hidden');
+            }, 4200);
+        }
+
+        // אתחול העמוד בטעינה
+        window.addEventListener('DOMContentLoaded', () => {
+            renderSubscribersGoal();
+            renderCommunityWall();
+        });
+    </script>
+
+</body></html>
